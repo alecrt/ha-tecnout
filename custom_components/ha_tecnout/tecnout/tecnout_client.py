@@ -52,6 +52,9 @@ class TecnoOutClient:
         self._aes_cipher = None
         self._aes_cipher_response = None
         self._lock = threading.Lock()
+        # Coarse-grained lock for multi-command transactions (e.g. log reads).
+        # Reentrant so nested callers in the same thread don't deadlock.
+        self._transaction_lock = threading.RLock()
 
     @staticmethod
     def _format_passphrase_bytes(passphrase: str) -> bytes:
@@ -311,12 +314,16 @@ class TecnoOutClient:
         """
         Send a command to the Tecnoalarm control panel.
 
+        Acquires the transaction lock (reentrant, so multi-command sequences
+        can hold it) around the low-level socket lock, so concurrent callers
+        such as the watchdog wait their turn.
+
         :param command: The command byte.
         :param data: Optional data to send with the command.
         :return: The response from the control panel.
         :raises ConnectionError: If not connected.
         """
-        with self._lock:
+        with self._transaction_lock, self._lock:
             if not self._sock:
                 raise ConnectionError("You must connect first before sending commands.")
             if not self._aes_cipher:
@@ -488,30 +495,34 @@ class TecnoOutClient:
         """
         Get a specific log entry.
 
+        Holds the transaction lock for the whole 0x06→0x07 sequence so that
+        the watchdog cannot inject a keep-alive between the two commands.
+
         :param log_number: The log entry number.
         :return: The log entry as a string.
         """
-        command = 0x06
-        self.send_command(command)
-        command = 0x07
-        response = self.send_command(command, struct.pack("H", log_number))
-        return response.decode("utf-8")
+        with self._transaction_lock:
+            self.send_command(0x06)
+            response = self.send_command(0x07, struct.pack("H", log_number))
+            return response.decode("utf-8")
 
     def get_latest_logs(self, logs_count: int):
         """
         Get the latest log entries.
 
+        Holds the transaction lock for the whole 0x06→N×0x07 sequence so that
+        the watchdog cannot inject a keep-alive between the sub-commands.
+
         :param logs_count: The number of log entries to retrieve.
         :return: A list of log entries as strings.
         """
-        command = 0x06
-        self.send_command(command)
-        command = 0x07
-        responses = []
-        for log_number in range(1, logs_count + 1):
-            response = self.send_command(command, struct.pack("H", log_number))
-            responses.append(response.decode("utf-8"))
-        return responses
+        with self._transaction_lock:
+            self.send_command(0x06)
+            responses = []
+            for log_number in range(1, logs_count + 1):
+                response = self.send_command(0x07, struct.pack("H", log_number))
+                responses.append(response.decode("utf-8"))
+            return responses
 
     def close(self):
         """Close the connection to the control panel."""

@@ -258,3 +258,35 @@ class TestRecvExact:
 
         with pytest.raises(ConnectionError):
             client._receive_response()
+
+
+class TestLogTransactionAtomicity:
+    def test_get_log_acquires_transaction_lock(self):
+        client = _make_client()
+        # Replace send_command with a spy that records lock state on each call
+        lock_states: list[bool] = []
+
+        def fake_send_command(cmd, data=b""):
+            lock_states.append(client._transaction_lock._is_owned())  # type: ignore[attr-defined]
+            return b"" if cmd == 0x06 else b"log_entry_bytes"
+
+        with patch.object(client, "send_command", side_effect=fake_send_command):
+            client.get_log(1)
+
+        # Both commands must run while the transaction lock is held by current thread
+        assert all(lock_states), f"lock not held for all sub-commands: {lock_states}"
+
+    def test_get_latest_logs_holds_lock_across_all_reads(self):
+        client = _make_client()
+        lock_states: list[bool] = []
+
+        def fake_send_command(cmd, data=b""):
+            lock_states.append(client._transaction_lock._is_owned())  # type: ignore[attr-defined]
+            return b"" if cmd == 0x06 else b"L"
+
+        with patch.object(client, "send_command", side_effect=fake_send_command):
+            client.get_latest_logs(3)
+
+        # 1 "enable" + 3 "read" = 4 sub-calls, all under the lock
+        assert len(lock_states) == 4
+        assert all(lock_states)
