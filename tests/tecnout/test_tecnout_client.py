@@ -135,3 +135,34 @@ class TestReconnectTimeout:
         assert kwargs.get("timeout", 0) >= 10.0, (
             f"Reconnect timeout too low: {kwargs.get('timeout')}"
         )
+
+
+class TestEncryptionCleanupOnFailure:
+    def test_connect_cleans_up_socket_when_encryption_init_fails(self):
+        client = _make_client()
+        mock_sock = MagicMock()
+
+        with patch("socket.create_connection", return_value=mock_sock):
+            with patch.object(
+                client, "_init_encryption", side_effect=RuntimeError("boom")
+            ):
+                with pytest.raises(RuntimeError):
+                    client.connect()
+
+        assert client._sock is None
+        mock_sock.close.assert_called_once()
+
+    def test_internal_reconnect_cleans_up_socket_when_encryption_init_fails(self):
+        client = _make_client()
+        client._sock = MagicMock()
+        new_mock_sock = MagicMock()
+
+        with patch("socket.create_connection", return_value=new_mock_sock):
+            with patch.object(
+                client, "_init_encryption", side_effect=RuntimeError("boom")
+            ):
+                with pytest.raises(RuntimeError):
+                    client._internal_reconnect()
+
+        assert client._sock is None
+        new_mock_sock.close.assert_called_once()

@@ -180,12 +180,23 @@ class TecnoOutClient:
     def connect(self):
         """Establish a TCP connection to the Tecnoalarm control panel and initiate encryption."""
         with self._lock:
-            self._sock = socket.create_connection(
+            sock = socket.create_connection(
                 (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
             )
-            self._sock.settimeout(None)
-            self._init_encryption()
-            
+            sock.settimeout(None)
+            self._sock = sock
+            try:
+                self._init_encryption()
+            except Exception:
+                self._sock = None
+                self._aes_cipher = None
+                self._aes_cipher_response = None
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                raise
+
             # Start watchdog thread if interval is configured and no thread is alive
             if (self._watchdog_interval is not None and
                 (self._watchdog_thread is None or not self._watchdog_thread.is_alive())):
@@ -234,12 +245,22 @@ class TecnoOutClient:
                 self._aes_cipher = None
                 self._aes_cipher_response = None
 
-            # Recreate connection
-            self._sock = socket.create_connection(
+            sock = socket.create_connection(
                 (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
             )
-            self._sock.settimeout(None)
-            self._init_encryption()
+            sock.settimeout(None)
+            self._sock = sock
+            try:
+                self._init_encryption()
+            except Exception:
+                self._sock = None
+                self._aes_cipher = None
+                self._aes_cipher_response = None
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                raise
 
     def send_command(self, command: int, data: bytes = b""):
         """
