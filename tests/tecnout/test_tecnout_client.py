@@ -192,3 +192,31 @@ class TestPassphraseByteLength:
         assert client._passphrase_bytes.startswith("é".encode("utf-8"))
         # Remaining bytes are NUL padding
         assert client._passphrase_bytes[2:] == b"\x00" * 14
+
+
+class TestRecvTimeout:
+    def test_connect_sets_finite_recv_timeout_on_socket(self):
+        client = _make_client()
+        mock_sock = MagicMock()
+        with patch("socket.create_connection", return_value=mock_sock):
+            with patch.object(client, "_init_encryption"):
+                client.connect()
+
+        # After connect, recv timeout must be set to a finite positive value,
+        # NOT None (which would mean blocking-forever).
+        timeout_calls = [c.args for c in mock_sock.settimeout.call_args_list]
+        # Last settimeout call decides the steady-state timeout.
+        last_timeout = timeout_calls[-1][0]
+        assert last_timeout is not None
+        assert last_timeout > 0
+
+    def test_receive_response_translates_socket_timeout_to_connection_error(self):
+        import socket as _socket
+        client = _make_client()
+        mock_sock = MagicMock()
+        mock_sock.recv.side_effect = _socket.timeout("timed out")
+        client._sock = mock_sock
+        client._aes_cipher_response = MagicMock()
+
+        with pytest.raises(ConnectionError):
+            client._receive_response()

@@ -20,6 +20,7 @@ from .entities import (
 _LOGGER = logging.getLogger(__name__)
 
 _CONNECT_TIMEOUT_SECONDS = 10.0
+_RECV_TIMEOUT_SECONDS = 30.0
 
 
 class TecnoOutClient:
@@ -96,7 +97,12 @@ class TecnoOutClient:
         if not self._aes_cipher_response:
             raise ConnectionError("AES encryption not initialized.")
 
-        result = self._sock.recv(1024)
+        try:
+            result = self._sock.recv(1024)
+        except socket.timeout as err:
+            raise ConnectionError(
+                f"Timed out waiting for response after {_RECV_TIMEOUT_SECONDS}s"
+            ) from err
         if len(result) == 0:
             raise ConnectionError("Connection closed by remote host")
         result = self._aes_cipher_response.decrypt(result)
@@ -185,7 +191,7 @@ class TecnoOutClient:
             sock = socket.create_connection(
                 (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
             )
-            sock.settimeout(None)
+            sock.settimeout(_RECV_TIMEOUT_SECONDS)
             self._sock = sock
             try:
                 self._init_encryption()
@@ -250,7 +256,7 @@ class TecnoOutClient:
             sock = socket.create_connection(
                 (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
             )
-            sock.settimeout(None)
+            sock.settimeout(_RECV_TIMEOUT_SECONDS)
             self._sock = sock
             try:
                 self._init_encryption()
