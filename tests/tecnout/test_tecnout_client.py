@@ -60,18 +60,18 @@ class TestBcdUserCode:
             _make_client(user_code=1_000_000)
 
 
-class TestFormatPassphrase:
-    def test_short_passphrase_padded_to_16_chars(self):
+class TestFormatPassphraseAscii:
+    def test_short_passphrase_padded_to_16_bytes(self):
         client = _make_client(passphrase="abc")
-        assert client._passphrase == "abc" + "\x00" * 13
+        assert client._passphrase_bytes == b"abc" + b"\x00" * 13
 
     def test_long_passphrase_truncated(self):
         client = _make_client(passphrase="a" * 32)
-        assert client._passphrase == "a" * 16
+        assert client._passphrase_bytes == b"a" * 16
 
     def test_empty_passphrase_is_all_zeros(self):
         client = _make_client(passphrase="")
-        assert client._passphrase == "\x00" * 16
+        assert client._passphrase_bytes == b"\x00" * 16
 
 
 class TestCloseDoesNotSwallowKeyboardInterrupt:
@@ -166,3 +166,29 @@ class TestEncryptionCleanupOnFailure:
 
         assert client._sock is None
         new_mock_sock.close.assert_called_once()
+
+
+class TestPassphraseByteLength:
+    def test_ascii_passphrase_padded_correctly(self):
+        client = _make_client(passphrase="abc")
+        # Must be exactly 16 bytes when encoded for AES
+        assert len(client._passphrase_bytes) == 16
+        assert client._passphrase_bytes.startswith(b"abc")
+
+    def test_multibyte_passphrase_does_not_exceed_16_bytes(self):
+        # "é" encodes to 2 bytes in UTF-8, so 10 "é" = 20 bytes pre-truncation
+        client = _make_client(passphrase="é" * 10)
+        assert len(client._passphrase_bytes) == 16
+
+    def test_multibyte_passphrase_truncated_on_byte_boundary(self):
+        # If truncation splits a multi-byte char, encoding should still yield
+        # valid 16-byte key; truncation may drop the partial char.
+        client = _make_client(passphrase="aéaéaéaéaéaéaéaéaé")  # mix
+        assert len(client._passphrase_bytes) == 16
+
+    def test_short_multibyte_passphrase_padded(self):
+        client = _make_client(passphrase="é")  # 2 bytes
+        assert len(client._passphrase_bytes) == 16
+        assert client._passphrase_bytes.startswith("é".encode("utf-8"))
+        # Remaining bytes are NUL padding
+        assert client._passphrase_bytes[2:] == b"\x00" * 14

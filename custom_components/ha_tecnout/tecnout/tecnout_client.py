@@ -43,10 +43,8 @@ class TecnoOutClient:
         self._watchdog_interval: Optional[float] = watchdog_interval
         self._watchdog_stop_event = threading.Event()
         self._watchdog_thread = None
-        self._passphrase = (
-            self._format_passphrase(passphrase.strip())
-            if passphrase
-            else self._format_passphrase("")
+        self._passphrase_bytes = self._format_passphrase_bytes(
+            passphrase.strip() if passphrase else ""
         )
         self._bcd_user_code = self._get_bcd_user_code(user_code)
         self._sock = None
@@ -54,18 +52,22 @@ class TecnoOutClient:
         self._aes_cipher_response = None
         self._lock = threading.Lock()
 
-    def _format_passphrase(self, passphrase):
+    @staticmethod
+    def _format_passphrase_bytes(passphrase: str) -> bytes:
         """
-        Format the passphrase to be exactly 16 bytes long.
+        Encode the passphrase to UTF-8 and pad/truncate to exactly 16 bytes
+        so it can be used as an AES-128 key.
+
+        Truncation operates on bytes (not chars) to avoid oversized keys when
+        the passphrase contains multi-byte characters.
 
         :param passphrase: The passphrase to format.
-        :return: The formatted passphrase.
+        :return: 16-byte AES key.
         """
-        if len(passphrase) > 16:
-            return passphrase[:16]
-        if len(passphrase) < 16:
-            return passphrase.ljust(16, "\0")
-        return passphrase
+        encoded = passphrase.encode("utf-8")
+        if len(encoded) >= 16:
+            return encoded[:16]
+        return encoded + b"\x00" * (16 - len(encoded))
 
     def _init_encryption(self):
         """Initialize the AES encryption for communication."""
@@ -75,10 +77,10 @@ class TecnoOutClient:
         iv = get_random_bytes(16)
         self._sock.sendall(iv)
         self._aes_cipher = AES.new(
-            self._passphrase.encode("utf-8"), AES.MODE_CFB, iv=iv, segment_size=128
+            self._passphrase_bytes, AES.MODE_CFB, iv=iv, segment_size=128
         )
         self._aes_cipher_response = AES.new(
-            self._passphrase.encode("utf-8"), AES.MODE_CFB, iv=iv, segment_size=128
+            self._passphrase_bytes, AES.MODE_CFB, iv=iv, segment_size=128
         )
 
     def _receive_response(self):
