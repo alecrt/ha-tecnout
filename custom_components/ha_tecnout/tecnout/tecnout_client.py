@@ -19,6 +19,8 @@ from .entities import (
 
 _LOGGER = logging.getLogger(__name__)
 
+_CONNECT_TIMEOUT_SECONDS = 10.0
+
 
 class TecnoOutClient:
     """TecnoOutClient is a class that allows interfacing with Tecnoalarm control panels using the Tecno Out protocol."""
@@ -178,7 +180,9 @@ class TecnoOutClient:
     def connect(self):
         """Establish a TCP connection to the Tecnoalarm control panel and initiate encryption."""
         with self._lock:
-            self._sock = socket.create_connection((self.host, self.port), timeout=10.0)
+            self._sock = socket.create_connection(
+                (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
+            )
             self._sock.settimeout(None)
             self._init_encryption()
             
@@ -231,7 +235,9 @@ class TecnoOutClient:
                 self._aes_cipher_response = None
 
             # Recreate connection
-            self._sock = socket.create_connection((self.host, self.port), timeout=0.5)
+            self._sock = socket.create_connection(
+                (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
+            )
             self._sock.settimeout(None)
             self._init_encryption()
 

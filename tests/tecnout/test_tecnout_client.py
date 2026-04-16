@@ -118,3 +118,20 @@ class TestCloseKeepsStopEventSet:
 
         assert not client._watchdog_stop_event.is_set()
         client.close()  # cleanup thread
+
+
+class TestReconnectTimeout:
+    def test_internal_reconnect_uses_same_timeout_as_connect(self):
+        client = _make_client()
+        client._sock = MagicMock()
+
+        with patch("socket.create_connection") as mock_conn:
+            mock_conn.return_value = MagicMock()
+            with patch.object(client, "_init_encryption"):
+                client._internal_reconnect()
+
+        # Verify connection was attempted with generous (>=10s) timeout
+        _, kwargs = mock_conn.call_args
+        assert kwargs.get("timeout", 0) >= 10.0, (
+            f"Reconnect timeout too low: {kwargs.get('timeout')}"
+        )
