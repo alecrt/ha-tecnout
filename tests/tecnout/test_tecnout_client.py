@@ -1,22 +1,26 @@
 """Unit tests for TecnoOutClient."""
+
 from __future__ import annotations
 
-import pytest
+import struct
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from custom_components.ha_tecnout.tecnout.tecnout_client import TecnoOutClient
+from tests.conftest import FakeSocket
 
 
 def _make_client(**overrides) -> TecnoOutClient:
     """Build a client instance without connecting. Overrides let tests tweak ctor args."""
-    kwargs = dict(
-        host="127.0.0.1",
-        port=4000,
-        user_code=123456,
-        passphrase="secret",
-        legacy=False,
-        watchdog_interval=None,
-    )
+    kwargs = {
+        "host": "127.0.0.1",
+        "port": 4000,
+        "user_code": 123456,
+        "passphrase": "secret",
+        "legacy": False,
+        "watchdog_interval": None,
+    }
     kwargs.update(overrides)
     return TecnoOutClient(**kwargs)
 
@@ -132,9 +136,9 @@ class TestReconnectTimeout:
 
         # Verify connection was attempted with generous (>=10s) timeout
         _, kwargs = mock_conn.call_args
-        assert kwargs.get("timeout", 0) >= 10.0, (
-            f"Reconnect timeout too low: {kwargs.get('timeout')}"
-        )
+        assert (
+            kwargs.get("timeout", 0) >= 10.0
+        ), f"Reconnect timeout too low: {kwargs.get('timeout')}"
 
 
 class TestEncryptionCleanupOnFailure:
@@ -212,6 +216,7 @@ class TestRecvTimeout:
 
     def test_receive_response_translates_socket_timeout_to_connection_error(self):
         import socket as _socket
+
         client = _make_client()
         mock_sock = MagicMock()
         mock_sock.recv.side_effect = _socket.timeout("timed out")
@@ -228,13 +233,12 @@ class TestRecvExact:
     def _build_plaintext_response(self, payload: bytes) -> bytes:
         """Build an unencrypted TecnoOut ACK response around the given payload."""
         # STX + user_code(3) + ACK(0x06) + length + payload + CRC(2)
-        body = bytes([0x02, 0, 0, 0, 0x06, len(payload)]) + payload + b"\xAB\xCD"
+        body = bytes([0x02, 0, 0, 0, 0x06, len(payload)]) + payload + b"\xab\xcd"
         # Pad up to next multiple of 16 for CFB-128 alignment
         pad = (-len(body)) % 16
         return body + b"\x00" * pad
 
     def test_receive_response_reassembles_split_chunks(self, identity_cipher):
-        from tests.conftest import FakeSocket
         payload = b"hello"
         full = self._build_plaintext_response(payload)
         # Split the full response into 1-byte chunks to stress the reassembly loop
@@ -251,7 +255,6 @@ class TestRecvExact:
         assert result == payload
 
     def test_receive_response_raises_on_closed_connection(self, identity_cipher):
-        from tests.conftest import FakeSocket
         client = _make_client()
         client._sock = FakeSocket(recv_chunks=[])
         client._aes_cipher_response = identity_cipher
@@ -296,7 +299,6 @@ class TestPaginatedFetch:
     """Regression tests ensuring refactored paginated fetchers keep the same behavior."""
 
     def test_get_zones_description_requests_expected_chunks(self):
-        import struct
         client = _make_client()
         calls: list[tuple[int, int]] = []
 

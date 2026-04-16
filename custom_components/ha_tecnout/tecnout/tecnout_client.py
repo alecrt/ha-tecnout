@@ -21,6 +21,11 @@ _LOGGER = logging.getLogger(__name__)
 _CONNECT_TIMEOUT_SECONDS = 10.0
 _RECV_TIMEOUT_SECONDS = 30.0
 
+# Response status bytes returned by the control panel (see _receive_response).
+_STATUS_ACK = 0x06
+_STATUS_NAK = 0x15
+_STATUS_BUSY = 0x0F
+
 
 class TecnoOutClient:
     """TecnoOutClient is a class that allows interfacing with Tecnoalarm control panels using the Tecno Out protocol."""
@@ -142,36 +147,31 @@ class TecnoOutClient:
         decrypted = bytearray(self._aes_cipher_response.decrypt(encrypted))
 
         length_field = decrypted[5]
-        # Total logical message size: STX+user(3)+ACK+len+payload+CRC = 8 + length.
+        # Logical message: STX+user(3)+ACK+len+payload+CRC = 8 + length. On the
+        # wire it's padded up to a 16-byte CFB-128 boundary.
         total_logical = 8 + length_field
-        # Round up to the next 16-byte boundary for CFB-128 alignment.
         total_on_wire = ((total_logical + 15) // 16) * 16
 
         if total_on_wire > 16:
             extra_encrypted = self._recv_exact(total_on_wire - 16)
             decrypted.extend(self._aes_cipher_response.decrypt(extra_encrypted))
 
-        # Trim padding before CRC verification and status parsing.
         result = bytes(decrypted[:total_logical])
         self._verify_crc16(result)
         _LOGGER.debug(
             "Received response: %s", " ".join(f"{byte:02X}" for byte in result)
         )
 
-        if len(result) < 5:
-            raise ValueError("Response is too short to contain a valid status byte.")
-
         status_byte = result[4]
-        if status_byte == 0x06:
+        if status_byte == _STATUS_ACK:
             return result[6:-2]
-        elif status_byte == 0x15:
+        if status_byte == _STATUS_NAK:
             raise ValueError("Request was not valid. Received status byte: NAK")
-        elif status_byte == 0x0F:
+        if status_byte == _STATUS_BUSY:
             raise ValueError(
                 "Request valid but control panel busy. Received status byte: USY"
             )
-        else:
-            raise ValueError(f"Unknown response status byte: {status_byte:#02x}")
+        raise ValueError(f"Unknown response status byte: {status_byte:#02x}")
 
     def _calculate_crc16(self, msg: bytes) -> bytes:
         """
@@ -232,27 +232,30 @@ class TecnoOutClient:
 
         return bytes(bcd_bytes)
 
+    def _open_encrypted_socket(self) -> None:
+        """Open the TCP socket and run the AES handshake, rolling back on failure."""
+        sock = socket.create_connection(
+            (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
+        )
+        sock.settimeout(_RECV_TIMEOUT_SECONDS)
+        self._sock = sock
+        try:
+            self._init_encryption()
+        except Exception:
+            self._sock = None
+            self._aes_cipher = None
+            self._aes_cipher_response = None
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
     def connect(self):
         """Establish a TCP connection to the Tecnoalarm control panel and initiate encryption."""
         with self._lock:
-            sock = socket.create_connection(
-                (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
-            )
-            sock.settimeout(_RECV_TIMEOUT_SECONDS)
-            self._sock = sock
-            try:
-                self._init_encryption()
-            except Exception:
-                self._sock = None
-                self._aes_cipher = None
-                self._aes_cipher_response = None
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-                raise
+            self._open_encrypted_socket()
 
-            # Start watchdog thread if interval is configured and no thread is alive
             if self._watchdog_interval is not None and (
                 self._watchdog_thread is None or not self._watchdog_thread.is_alive()
             ):
@@ -292,33 +295,17 @@ class TecnoOutClient:
 
     def _internal_reconnect(self):
         """Internal reconnection method used by watchdog to avoid deadlocks."""
-        # Close socket and reset connection state without stopping watchdog
         with self._lock:
             if self._sock:
                 try:
                     self._sock.close()
                 except OSError:
-                    pass  # Ignore errors when closing broken socket
+                    pass
                 self._sock = None
                 self._aes_cipher = None
                 self._aes_cipher_response = None
 
-            sock = socket.create_connection(
-                (self.host, self.port), timeout=_CONNECT_TIMEOUT_SECONDS
-            )
-            sock.settimeout(_RECV_TIMEOUT_SECONDS)
-            self._sock = sock
-            try:
-                self._init_encryption()
-            except Exception:
-                self._sock = None
-                self._aes_cipher = None
-                self._aes_cipher_response = None
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-                raise
+            self._open_encrypted_socket()
 
     def send_command(self, command: int, data: bytes = b""):
         """
@@ -398,13 +385,18 @@ class TecnoOutClient:
         result = []
         remaining = total
         cursor = start
-        while remaining > 0:
-            count = min(remaining, chunk_size)
-            end = cursor + count - 1
-            response = self.send_command(command_code, struct.pack("HH", cursor, end))
-            result.extend(parse_chunk(response, cursor))
-            remaining -= count
-            cursor = end + 1
+        # Hold the transaction lock so the watchdog cannot inject a keep-alive
+        # between two chunks of the same paginated read.
+        with self._transaction_lock:
+            while remaining > 0:
+                count = min(remaining, chunk_size)
+                end = cursor + count - 1
+                response = self.send_command(
+                    command_code, struct.pack("HH", cursor, end)
+                )
+                result.extend(parse_chunk(response, cursor))
+                remaining -= count
+                cursor = end + 1
         return result
 
     def get_zones_detail(
