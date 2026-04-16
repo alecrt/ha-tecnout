@@ -1,0 +1,73 @@
+"""Unit tests for TecnoOutClient."""
+from __future__ import annotations
+
+import pytest
+
+from custom_components.ha_tecnout.tecnout.tecnout_client import TecnoOutClient
+
+
+def _make_client(**overrides) -> TecnoOutClient:
+    """Build a client instance without connecting. Overrides let tests tweak ctor args."""
+    kwargs = dict(
+        host="127.0.0.1",
+        port=4000,
+        user_code=123456,
+        passphrase="secret",
+        legacy=False,
+        watchdog_interval=None,
+    )
+    kwargs.update(overrides)
+    return TecnoOutClient(**kwargs)
+
+
+class TestCrc16:
+    def test_empty_message_has_known_crc(self):
+        client = _make_client()
+        assert client._calculate_crc16(b"") == b"\xff\xff"
+
+    def test_crc_matches_modbus_example(self):
+        client = _make_client()
+        # 0x02 STX alone with modbus CRC (poly 0xA001, init 0xFFFF) → 0x813E little-endian
+        assert client._calculate_crc16(b"\x02") == b"\x3e\x81"
+
+    def test_crc_returns_two_bytes(self):
+        client = _make_client()
+        assert len(client._calculate_crc16(b"hello world")) == 2
+
+
+class TestBcdUserCode:
+    def test_six_digit_code(self):
+        client = _make_client(user_code=123456)
+        # Digits in each byte are inverted: 12 -> 0x21, 34 -> 0x43, 56 -> 0x65
+        assert client._bcd_user_code == b"\x21\x43\x65"
+
+    def test_short_code_padded_with_zeros(self):
+        client = _make_client(user_code=12)
+        # "12" padded to "120000" -> bytes 0x21, 0x00, 0x00
+        assert client._bcd_user_code == b"\x21\x00\x00"
+
+    def test_zero_code(self):
+        client = _make_client(user_code=0)
+        assert client._bcd_user_code == b"\x00\x00\x00"
+
+    def test_rejects_negative(self):
+        with pytest.raises(ValueError):
+            _make_client(user_code=-1)
+
+    def test_rejects_too_large(self):
+        with pytest.raises(ValueError):
+            _make_client(user_code=1_000_000)
+
+
+class TestFormatPassphrase:
+    def test_short_passphrase_padded_to_16_chars(self):
+        client = _make_client(passphrase="abc")
+        assert client._passphrase == "abc" + "\x00" * 13
+
+    def test_long_passphrase_truncated(self):
+        client = _make_client(passphrase="a" * 32)
+        assert client._passphrase == "a" * 16
+
+    def test_empty_passphrase_is_all_zeros(self):
+        client = _make_client(passphrase="")
+        assert client._passphrase == "\x00" * 16
