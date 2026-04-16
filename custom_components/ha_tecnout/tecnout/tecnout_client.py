@@ -2,7 +2,6 @@
 import socket
 import struct
 import threading
-import time
 from typing import Optional
 
 from Crypto.Cipher import AES
@@ -26,7 +25,15 @@ _RECV_TIMEOUT_SECONDS = 30.0
 class TecnoOutClient:
     """TecnoOutClient is a class that allows interfacing with Tecnoalarm control panels using the Tecno Out protocol."""
 
-    def __init__(self, host, port: int, user_code: int, passphrase: str, legacy=False, watchdog_interval: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        host,
+        port: int,
+        user_code: int,
+        passphrase: str,
+        legacy=False,
+        watchdog_interval: Optional[float] = None,
+    ) -> None:
         """
         Initialize the TecnoOutClient.
 
@@ -246,10 +253,13 @@ class TecnoOutClient:
                 raise
 
             # Start watchdog thread if interval is configured and no thread is alive
-            if (self._watchdog_interval is not None and
-                (self._watchdog_thread is None or not self._watchdog_thread.is_alive())):
+            if self._watchdog_interval is not None and (
+                self._watchdog_thread is None or not self._watchdog_thread.is_alive()
+            ):
                 self._watchdog_stop_event.clear()
-                self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+                self._watchdog_thread = threading.Thread(
+                    target=self._watchdog_loop, daemon=True
+                )
                 self._watchdog_thread.start()
 
     def _watchdog_loop(self):
@@ -258,17 +268,17 @@ class TecnoOutClient:
             interval = self._watchdog_interval
             if interval is None:
                 break
-            
+
             # Use the event to allow interruption during sleep
             if self._watchdog_stop_event.wait(interval):
                 break
-                
+
             try:
                 # Check if we're still connected before sending command
                 if self._sock is None:
                     _LOGGER.warning("Watchdog: Socket is None, skipping keep-alive")
                     continue
-                    
+
                 # send lightweight keep-alive (general status)
                 self.send_command(0x01)
             except Exception as e:
@@ -339,7 +349,9 @@ class TecnoOutClient:
                 + data
             )
             message += self._calculate_crc16(message[:-1] if self.legacy else message)
-            _LOGGER.debug("Sent message: %s", " ".join(f"{byte:02X}" for byte in message))
+            _LOGGER.debug(
+                "Sent message: %s", " ".join(f"{byte:02X}" for byte in message)
+            )
             message = self._aes_cipher.encrypt(message)
             self._sock.sendall(message)
             return self._receive_response()
@@ -389,9 +401,7 @@ class TecnoOutClient:
         while remaining > 0:
             count = min(remaining, chunk_size)
             end = cursor + count - 1
-            response = self.send_command(
-                command_code, struct.pack("HH", cursor, end)
-            )
+            response = self.send_command(command_code, struct.pack("HH", cursor, end))
             result.extend(parse_chunk(response, cursor))
             remaining -= count
             cursor = end + 1
@@ -412,7 +422,9 @@ class TecnoOutClient:
             total=zones_count,
             start=zone_from,
             chunk_size=32,
-            parse_chunk=lambda resp, start: _ZoneDetailedStatusResponse(resp, start).zones,
+            parse_chunk=lambda resp, start: _ZoneDetailedStatusResponse(
+                resp, start
+            ).zones,
         )
 
     def get_zones_description(self, zones_count: int, zone_from=1) -> list[str]:
@@ -439,10 +451,10 @@ class TecnoOutClient:
         :param zone_from: The starting zone number.
         :return: A list of zone settings.
         """
+
         def _parse(resp: bytes, _start: int):
             return [
-                ZoneSetting.from_bytes(resp[i : i + 8])
-                for i in range(0, len(resp), 8)
+                ZoneSetting.from_bytes(resp[i : i + 8]) for i in range(0, len(resp), 8)
             ]
 
         return self._paginated_fetch(
@@ -494,7 +506,7 @@ class TecnoOutClient:
         """
         command = 0x10
         return self.send_command(command, struct.pack("HB", prg_idx, prg_status.value))
-    
+
     def set_zone_isolation(self, zone_number: int, isolate: bool):
         """
         Set the isolation status of a zone.
@@ -544,20 +556,22 @@ class TecnoOutClient:
         """Close the connection to the control panel."""
         # Stop watchdog - signal it to stop
         self._watchdog_stop_event.set()
-        
+
         # Don't join the watchdog thread if we're being called from within it
         # This prevents the "cannot join current thread" error
         current_thread = threading.current_thread()
         if self._watchdog_thread and self._watchdog_thread != current_thread:
             try:
-                self._watchdog_thread.join(timeout=5.0)  # Add timeout to prevent hanging
+                self._watchdog_thread.join(
+                    timeout=5.0
+                )  # Add timeout to prevent hanging
             except Exception as e:
                 _LOGGER.warning(f"Error joining watchdog thread: {e}")
             self._watchdog_thread = None
         elif self._watchdog_thread == current_thread:
             # If called from watchdog thread, just mark it for cleanup
             self._watchdog_thread = None
-            
+
         with self._lock:
             if self._sock:
                 try:
