@@ -84,12 +84,42 @@ class TecnoOutClient:
             self._passphrase_bytes, AES.MODE_CFB, iv=iv, segment_size=128
         )
 
+    def _recv_exact(self, n: int) -> bytes:
+        """
+        Read exactly n bytes from the socket, looping until complete or the peer disconnects.
+
+        :param n: Number of bytes to read.
+        :return: The n bytes read.
+        :raises ConnectionError: If the peer closes the connection before n bytes arrive
+                                 or the socket times out.
+        """
+        if self._sock is None:
+            raise ConnectionError("Socket is not connected")
+
+        buf = bytearray()
+        while len(buf) < n:
+            try:
+                chunk = self._sock.recv(n - len(buf))
+            except socket.timeout as err:
+                raise ConnectionError(
+                    f"Timed out waiting for response after {_RECV_TIMEOUT_SECONDS}s"
+                ) from err
+            if not chunk:
+                raise ConnectionError("Connection closed by remote host")
+            buf.extend(chunk)
+        return bytes(buf)
+
     def _receive_response(self):
         """
         Receive a response from the Tecnoalarm control panel.
 
+        Reads the response in two stages: first the 16-byte aligned header
+        (which contains the length field), then enough additional bytes to
+        cover the declared payload plus CRC, padded up to the next 16-byte
+        CFB-128 boundary.
+
         :return: The decrypted response data.
-        :raises ConnectionError: If not connected.
+        :raises ConnectionError: If not connected or the peer disconnects.
         :raises ValueError: If the response is invalid.
         """
         if not self._sock:
@@ -97,15 +127,22 @@ class TecnoOutClient:
         if not self._aes_cipher_response:
             raise ConnectionError("AES encryption not initialized.")
 
-        try:
-            result = self._sock.recv(1024)
-        except socket.timeout as err:
-            raise ConnectionError(
-                f"Timed out waiting for response after {_RECV_TIMEOUT_SECONDS}s"
-            ) from err
-        if len(result) == 0:
-            raise ConnectionError("Connection closed by remote host")
-        result = self._aes_cipher_response.decrypt(result)
+        # Stage 1: first AES block (16 bytes) — covers header and part of payload.
+        encrypted = self._recv_exact(16)
+        decrypted = bytearray(self._aes_cipher_response.decrypt(encrypted))
+
+        length_field = decrypted[5]
+        # Total logical message size: STX+user(3)+ACK+len+payload+CRC = 8 + length.
+        total_logical = 8 + length_field
+        # Round up to the next 16-byte boundary for CFB-128 alignment.
+        total_on_wire = ((total_logical + 15) // 16) * 16
+
+        if total_on_wire > 16:
+            extra_encrypted = self._recv_exact(total_on_wire - 16)
+            decrypted.extend(self._aes_cipher_response.decrypt(extra_encrypted))
+
+        # Trim padding before CRC verification and status parsing.
+        result = bytes(decrypted[:total_logical])
         self._verify_crc16(result)
         _LOGGER.debug(
             "Received response: %s", " ".join(f"{byte:02X}" for byte in result)
