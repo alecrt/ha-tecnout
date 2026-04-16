@@ -182,13 +182,9 @@ class TecnoOutClient:
             self._sock.settimeout(None)
             self._init_encryption()
             
-            # Start watchdog thread if interval is configured and thread doesn't exist
-            if (self._watchdog_interval is not None and 
+            # Start watchdog thread if interval is configured and no thread is alive
+            if (self._watchdog_interval is not None and
                 (self._watchdog_thread is None or not self._watchdog_thread.is_alive())):
-                # Make sure any old thread is cleaned up
-                if self._watchdog_thread:
-                    self._watchdog_thread = None
-                # Reset the stop event before starting new thread
                 self._watchdog_stop_event.clear()
                 self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
                 self._watchdog_thread.start()
