@@ -93,3 +93,28 @@ class TestCloseDoesNotSwallowKeyboardInterrupt:
         # Should not raise — we tolerate network teardown errors
         client.close()
         assert client._sock is None
+
+
+class TestCloseKeepsStopEventSet:
+    def test_stop_event_remains_set_after_close(self):
+        client = _make_client(watchdog_interval=1.0)
+        # Simulate a connection already established
+        client._sock = MagicMock()
+
+        client.close()
+
+        # After close, the stop event must remain set so any still-running
+        # watchdog iteration exits promptly.
+        assert client._watchdog_stop_event.is_set()
+
+    def test_connect_clears_stop_event_before_new_watchdog(self):
+        client = _make_client(watchdog_interval=1.0)
+        client._watchdog_stop_event.set()  # Simulate prior close
+
+        with patch("socket.create_connection") as mock_conn:
+            mock_conn.return_value = MagicMock()
+            with patch.object(client, "_init_encryption"):
+                client.connect()
+
+        assert not client._watchdog_stop_event.is_set()
+        client.close()  # cleanup thread

@@ -473,9 +473,6 @@ class TecnoOutClient:
                 self._aes_cipher = None
                 self._aes_cipher_response = None
 
-        # Reset watchdog event for potential reconnections
-        self._watchdog_stop_event.clear()
-
     def __enter__(self):
         """Enter the runtime context related to this object."""
         self.connect()
