@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from unittest.mock import MagicMock, patch
 
 from custom_components.ha_tecnout.tecnout.tecnout_client import TecnoOutClient
 
@@ -71,3 +72,24 @@ class TestFormatPassphrase:
     def test_empty_passphrase_is_all_zeros(self):
         client = _make_client(passphrase="")
         assert client._passphrase == "\x00" * 16
+
+
+class TestCloseDoesNotSwallowKeyboardInterrupt:
+    def test_keyboard_interrupt_propagates_from_socket_close(self):
+        client = _make_client()
+        mock_sock = MagicMock()
+        mock_sock.close.side_effect = KeyboardInterrupt()
+        client._sock = mock_sock
+
+        with pytest.raises(KeyboardInterrupt):
+            client.close()
+
+    def test_oserror_from_socket_close_is_swallowed(self):
+        client = _make_client()
+        mock_sock = MagicMock()
+        mock_sock.close.side_effect = OSError("broken pipe")
+        client._sock = mock_sock
+
+        # Should not raise — we tolerate network teardown errors
+        client.close()
+        assert client._sock is None

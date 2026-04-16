@@ -228,12 +228,12 @@ class TecnoOutClient:
             if self._sock:
                 try:
                     self._sock.close()
-                except:
+                except OSError:
                     pass  # Ignore errors when closing broken socket
                 self._sock = None
                 self._aes_cipher = None
                 self._aes_cipher_response = None
-            
+
             # Recreate connection
             self._sock = socket.create_connection((self.host, self.port), timeout=0.5)
             self._sock.settimeout(None)
@@ -467,12 +467,12 @@ class TecnoOutClient:
             if self._sock:
                 try:
                     self._sock.close()
-                except:
+                except OSError:
                     pass  # Ignore errors when closing broken socket
                 self._sock = None
                 self._aes_cipher = None
                 self._aes_cipher_response = None
-                
+
         # Reset watchdog event for potential reconnections
         self._watchdog_stop_event.clear()
 
