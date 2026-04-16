@@ -364,6 +364,39 @@ class TecnoOutClient:
         response = self.send_command(command)
         return GeneralStatus.from_bytes(response)
 
+    def _paginated_fetch(
+        self,
+        command_code: int,
+        total: int,
+        start: int,
+        chunk_size: int,
+        parse_chunk,
+    ):
+        """
+        Paginate a range-based request over the Tecnoalarm protocol.
+
+        :param command_code: The command byte to send.
+        :param total: Total number of items to fetch.
+        :param start: 1-based index of the first item.
+        :param chunk_size: Max items per protocol request.
+        :param parse_chunk: Callable(bytes, int) -> Iterable, where the int
+                            is the starting index of that chunk.
+        :return: Flat list of all parsed items in order.
+        """
+        result = []
+        remaining = total
+        cursor = start
+        while remaining > 0:
+            count = min(remaining, chunk_size)
+            end = cursor + count - 1
+            response = self.send_command(
+                command_code, struct.pack("HH", cursor, end)
+            )
+            result.extend(parse_chunk(response, cursor))
+            remaining -= count
+            cursor = end + 1
+        return result
+
     def get_zones_detail(
         self, zones_count: int, zone_from=1
     ) -> list[ZoneDetailedStatus]:
@@ -374,19 +407,13 @@ class TecnoOutClient:
         :param zone_from: The starting zone number.
         :return: A list of detailed zone statuses.
         """
-        chunk = 32
-        all_zones = []
-        command_code = 0x0F
-        while zones_count > 0:
-            chunk_size = min(zones_count, chunk)
-            zone_to = zone_from + chunk_size - 1
-            response = self.send_command(
-                command_code, struct.pack("HH", zone_from, zone_to)
-            )
-            all_zones.extend(_ZoneDetailedStatusResponse(response, zone_from).zones)
-            zones_count -= chunk_size
-            zone_from = zone_to + 1
-        return all_zones
+        return self._paginated_fetch(
+            command_code=0x0F,
+            total=zones_count,
+            start=zone_from,
+            chunk_size=32,
+            parse_chunk=lambda resp, start: _ZoneDetailedStatusResponse(resp, start).zones,
+        )
 
     def get_zones_description(self, zones_count: int, zone_from=1) -> list[str]:
         """
@@ -396,18 +423,13 @@ class TecnoOutClient:
         :param zone_from: The starting zone number.
         :return: A list of zone descriptions.
         """
-        all_zones = []
-        command_code = 0x21
-        while zones_count > 0:
-            chunk_size = min(zones_count, 8)
-            zone_to = zone_from + chunk_size - 1
-            response = self.send_command(
-                command_code, struct.pack("HH", zone_from, zone_to)
-            )
-            all_zones.extend(_GenericDescriptionResponse(response).result)
-            zones_count -= chunk_size
-            zone_from = zone_to + 1
-        return all_zones
+        return self._paginated_fetch(
+            command_code=0x21,
+            total=zones_count,
+            start=zone_from,
+            chunk_size=8,
+            parse_chunk=lambda resp, _start: _GenericDescriptionResponse(resp).result,
+        )
 
     def get_zones_setting(self, zones_count: int, zone_from=1):
         """
@@ -417,20 +439,19 @@ class TecnoOutClient:
         :param zone_from: The starting zone number.
         :return: A list of zone settings.
         """
-        all_zones = []
-        command_code = 0x20
-        while zones_count > 0:
-            chunk_size = min(zones_count, 8)
-            zone_to = zone_from + chunk_size - 1
-            response = self.send_command(
-                command_code, struct.pack("HH", zone_from, zone_to)
-            )
-            for i in range(0, len(response), 8):
-                zone_data = response[i : i + 8]
-                all_zones.append(ZoneSetting.from_bytes(zone_data))
-            zones_count -= chunk_size
-            zone_from = zone_to + 1
-        return all_zones
+        def _parse(resp: bytes, _start: int):
+            return [
+                ZoneSetting.from_bytes(resp[i : i + 8])
+                for i in range(0, len(resp), 8)
+            ]
+
+        return self._paginated_fetch(
+            command_code=0x20,
+            total=zones_count,
+            start=zone_from,
+            chunk_size=8,
+            parse_chunk=_parse,
+        )
 
     def get_programs_status(self, prg_count: int, prg_from=1) -> list[ProgramStatus]:
         """
@@ -455,18 +476,13 @@ class TecnoOutClient:
         :param prg_from: The starting program number.
         :return: A list of program descriptions.
         """
-        command_code = 0x22
-        all_prgs = []
-        while prg_count > 0:
-            chunk_size = min(prg_count, 8)
-            zone_to = prg_from + chunk_size - 1
-            response = self.send_command(
-                command_code, struct.pack("HH", prg_from, zone_to)
-            )
-            all_prgs.extend(_GenericDescriptionResponse(response).result)
-            prg_count -= chunk_size
-            prg_from = zone_to + 1
-        return all_prgs
+        return self._paginated_fetch(
+            command_code=0x22,
+            total=prg_count,
+            start=prg_from,
+            chunk_size=8,
+            parse_chunk=lambda resp, _start: _GenericDescriptionResponse(resp).result,
+        )
 
     def set_program(self, prg_idx: int, prg_status: SetProgramStatusEnum):
         """

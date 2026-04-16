@@ -290,3 +290,24 @@ class TestLogTransactionAtomicity:
         # 1 "enable" + 3 "read" = 4 sub-calls, all under the lock
         assert len(lock_states) == 4
         assert all(lock_states)
+
+
+class TestPaginatedFetch:
+    """Regression tests ensuring refactored paginated fetchers keep the same behavior."""
+
+    def test_get_zones_description_requests_expected_chunks(self):
+        import struct
+        client = _make_client()
+        calls: list[tuple[int, int]] = []
+
+        def fake_send(cmd, data):
+            zone_from, zone_to = struct.unpack("HH", data)
+            calls.append((zone_from, zone_to))
+            return b"\x00" * 30 * (zone_to - zone_from + 1)
+
+        with patch.object(client, "send_command", side_effect=fake_send):
+            result = client.get_zones_description(zones_count=20)
+
+        # With chunk=8, 20 zones split as 1-8, 9-16, 17-20
+        assert calls == [(1, 8), (9, 16), (17, 20)]
+        assert len(result) == 20
