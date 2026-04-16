@@ -397,7 +397,7 @@ class TecnoOutClient:
         """
         Set the status of a program.
 
-        :param prg_id: The program ID.
+        :param prg_idx: The program index.
         :param prg_status: The status to set.
         :return: The response from the control panel.
         """
