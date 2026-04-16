@@ -1,38 +1,9 @@
 """Shared pytest fixtures for TecnoOut tests."""
 from __future__ import annotations
 
-import sys
-import threading
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-
-# ---------------------------------------------------------------------------
-# Stub out homeassistant so pure-module tests can import custom_components.*
-# without a full HA installation.  We inject these before any test collection
-# so the package-level __init__ imports don't fail.
-# ---------------------------------------------------------------------------
-_HA_STUB_MODULES = [
-    "homeassistant",
-    "homeassistant.const",
-    "homeassistant.core",
-    "homeassistant.config_entries",
-    "homeassistant.exceptions",
-    "homeassistant.helpers",
-    "homeassistant.helpers.config_validation",
-    "homeassistant.helpers.entity",
-    "homeassistant.helpers.update_coordinator",
-    "homeassistant.helpers.device_registry",
-    "homeassistant.helpers.entity_platform",
-    "homeassistant.components",
-    "homeassistant.components.alarm_control_panel",
-    "homeassistant.components.binary_sensor",
-    "homeassistant.components.switch",
-]
-for _mod_name in _HA_STUB_MODULES:
-    if _mod_name not in sys.modules:
-        sys.modules[_mod_name] = MagicMock()
 
 
 class FakeSocket:
