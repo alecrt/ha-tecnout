@@ -96,6 +96,10 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.client is None:
             return
 
+        # Advance the timestamp up-front so the fast-loop gate does not spawn a
+        # second task while this one is still in flight (tasks would stack up
+        # behind the client lock on slow networks).
+        self._last_descriptions_update = time.time()
         try:
             if self._zones_count > 0:
                 self._zones_descriptions = await self.hass.async_add_executor_job(
@@ -113,8 +117,6 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "Updated %s program descriptions",
                     len(self._programs_descriptions),
                 )
-
-            self._last_descriptions_update = time.time()
         except Exception as err:  # noqa: BLE001
             # Descriptions are not critical — keep serving cached names rather than
             # propagating an UpdateFailed to the coordinator.
@@ -155,11 +157,14 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.error("Error fetching TecnoOut data: %s", err)
             raise UpdateFailed(f"Error communicating with TecnoOut: {err}") from err
 
-        # Refresh descriptions after the critical fetch so a slow zone/program name
-        # call cannot delay sensors in the fast loop. The task is fire-and-forget:
-        # any transient error is logged inside _async_update_descriptions.
+        # Fire-and-forget: descriptions are not on the critical path; errors are
+        # logged inside _async_update_descriptions.
         if time.time() - self._last_descriptions_update >= DESCRIPTIONS_UPDATE_INTERVAL:
-            self.hass.async_create_task(self._async_update_descriptions())
+            self.entry.async_create_background_task(
+                self.hass,
+                self._async_update_descriptions(),
+                name="tecnout_update_descriptions",
+            )
 
         return {
             "general_status": general_status,
