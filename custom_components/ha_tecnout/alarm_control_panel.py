@@ -1,4 +1,5 @@
 """Alarm Control Panel platform for TecnoAlarm TecnoOut integration."""
+
 from __future__ import annotations
 
 import logging
@@ -15,14 +16,13 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .const import CONF_CONTROL_PIN, DOMAIN, MANUFACTURER
+from .coordinator import TecnoOutCoordinator
 from .tecnout.entities import (
     ProgramStatus,
     ProgramStatusEnum,
     SetProgramStatusEnum,
 )
-
-from .const import DOMAIN, MANUFACTURER, CONF_CONTROL_PIN
-from .coordinator import TecnoOutCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ async def async_setup_entry(
     programs: list[ProgramStatus] = coordinator.data.get("programs", [])
 
     entities = []
-    
+
     # Add alarm control panel for each program (exclude programs with default "Program X" name)
     for program in programs:
         # Skip programs that start with "Program" (not configured on the panel)
@@ -52,13 +52,13 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmControlPanelEntity):
+class TecnoOutAlarmControlPanel(
+    CoordinatorEntity[TecnoOutCoordinator], AlarmControlPanelEntity
+):
     """Representation of a TecnoOut Program as an Alarm Control Panel."""
 
     _attr_has_entity_name = True
-    _attr_supported_features = (
-        AlarmControlPanelEntityFeature.ARM_AWAY
-    )
+    _attr_supported_features = AlarmControlPanelEntityFeature.ARM_AWAY
 
     def __init__(
         self, coordinator: TecnoOutCoordinator, program_idx: int, entry: ConfigEntry
@@ -97,15 +97,15 @@ class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmCon
     def _verify_code(self, code: str | None) -> bool:
         """Verify the provided code against the configured PIN."""
         configured_pin = self._entry.data.get(CONF_CONTROL_PIN)
-        
+
         # If no PIN is configured, allow the action
         if not configured_pin:
             return True
-        
+
         # If PIN is configured but not provided, deny
         if not code:
             return False
-        
+
         # Verify code matches
         return code == configured_pin
 
@@ -130,7 +130,7 @@ class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmCon
             return "armed_away"
         elif program.program_status == ProgramStatusEnum.PROGRAM_PARSET:
             return "armed_home"
-        
+
         # Default to disarmed for unknown states
         return "disarmed"
 
@@ -150,7 +150,7 @@ class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmCon
 
         try:
             await self.coordinator.async_set_program(
-                self._program_idx, SetProgramStatusEnum.STANDBY.value
+                self._program_idx, SetProgramStatusEnum.STANDBY
             )
         except Exception as err:
             _LOGGER.error("Error disarming program %s: %s", self._program_idx, err)
@@ -167,7 +167,7 @@ class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmCon
 
         try:
             await self.coordinator.async_set_program(
-                self._program_idx, SetProgramStatusEnum.AUTOARM.value
+                self._program_idx, SetProgramStatusEnum.AUTOARM
             )
         except Exception as err:
             _LOGGER.error("Error arming program %s: %s", self._program_idx, err)
@@ -213,8 +213,5 @@ class TecnoOutAlarmControlPanel(CoordinatorEntity[TecnoOutCoordinator], AlarmCon
             "name": device_name,
             "manufacturer": MANUFACTURER,
             "model": general_status.control_panel_type if general_status else "Unknown",
-            "sw_version": (
-                general_status.firmware_release if general_status else None
-            ),
+            "sw_version": (general_status.firmware_release if general_status else None),
         }
-

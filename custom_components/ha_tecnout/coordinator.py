@@ -1,33 +1,37 @@
 """DataUpdateCoordinator for TecnoAlarm TecnoOut integration."""
+
 from __future__ import annotations
 
-from datetime import timedelta
 import logging
 import time
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.exceptions import ConfigEntryNotReady
-
-from .tecnout.tecnout_client import TecnoOutClient
-from .tecnout.entities import GeneralStatus, ZoneDetailedStatus, ProgramStatus
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     CONF_HOST,
+    CONF_LEGACY,
+    CONF_PASSPHRASE,
     CONF_PORT,
     CONF_USER_CODE,
-    CONF_PASSPHRASE,
-    CONF_LEGACY,
     CONF_WATCHDOG_INTERVAL,
     DOMAIN,
     UPDATE_INTERVAL,
 )
+from .tecnout.entities import (
+    GeneralStatus,
+    ProgramStatus,
+    SetProgramStatusEnum,
+    ZoneDetailedStatus,
+)
+from .tecnout.tecnout_client import TecnoOutClient
 
 _LOGGER = logging.getLogger(__name__)
 
-# Interval for updating descriptions (5 minutes)
 DESCRIPTIONS_UPDATE_INTERVAL = 300  # seconds
 
 
@@ -64,7 +68,6 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             await self.hass.async_add_executor_job(self.client.connect)
 
-            # Get control panel info to know zones and programs count
             info = await self.hass.async_add_executor_job(self.client.get_info)
             self._zones_count = info.associated_zones
             self._programs_count = info.programs_count
@@ -75,11 +78,17 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._programs_count,
             )
 
-            # Get zones and programs descriptions (initial load)
             await self._async_update_descriptions()
 
         except Exception as err:
             _LOGGER.error("Error connecting to TecnoOut: %s", err)
+            # Roll back any half-open client so the next retry starts fresh.
+            if self.client is not None:
+                try:
+                    await self.hass.async_add_executor_job(self.client.close)
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("Error closing half-open client", exc_info=True)
+                self.client = None
             raise ConfigEntryNotReady(f"Error connecting to TecnoOut: {err}") from err
 
     async def _async_update_descriptions(self) -> None:
@@ -88,93 +97,93 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         try:
-            # Update zones descriptions
             if self._zones_count > 0:
                 self._zones_descriptions = await self.hass.async_add_executor_job(
                     self.client.get_zones_description, self._zones_count
                 )
-                _LOGGER.debug("Updated %s zone descriptions", len(self._zones_descriptions))
+                _LOGGER.debug(
+                    "Updated %s zone descriptions", len(self._zones_descriptions)
+                )
 
-            # Update programs descriptions
             if self._programs_count > 0:
                 self._programs_descriptions = await self.hass.async_add_executor_job(
                     self.client.get_programs_description, self._programs_count
                 )
-                _LOGGER.debug("Updated %s program descriptions", len(self._programs_descriptions))
+                _LOGGER.debug(
+                    "Updated %s program descriptions",
+                    len(self._programs_descriptions),
+                )
 
             self._last_descriptions_update = time.time()
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001
+            # Descriptions are not critical — keep serving cached names rather than
+            # propagating an UpdateFailed to the coordinator.
             _LOGGER.warning("Error updating descriptions: %s", err)
-            # Don't raise - descriptions are not critical for real-time updates
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from TecnoOut."""
-        _LOGGER.debug("Init Client - _async_update_data")
         if self.client is None:
             await self._async_setup()
 
-        # Update descriptions periodically (every 5 minutes)
-        current_time = time.time()
-        if current_time - self._last_descriptions_update >= DESCRIPTIONS_UPDATE_INTERVAL:
-            await self._async_update_descriptions()            
-
         try:
-            # Get general status (lightweight, always needed)
             general_status: GeneralStatus = await self.hass.async_add_executor_job(
                 self.client.get_general_status
             )
             _LOGGER.debug("General Status: %s", general_status)
-            # Get zones detailed status (critical for binary sensors)
+
             zones: list[ZoneDetailedStatus] = []
             if self._zones_count > 0:
                 zones = await self.hass.async_add_executor_job(
                     self.client.get_zones_detail, self._zones_count
                 )
-                # Add cached descriptions to zones (no API call needed)
                 for zone in zones:
                     if 1 <= zone.idx <= len(self._zones_descriptions):
                         zone.description = self._zones_descriptions[zone.idx - 1]
             _LOGGER.debug("Zones: %s", zones)
-            # Get programs status (less critical for real-time updates)
+
             programs: list[ProgramStatus] = []
             if self._programs_count > 0:
                 programs = await self.hass.async_add_executor_job(
                     self.client.get_programs_status, self._programs_count
                 )
-                # Add cached descriptions to programs (no API call needed)
                 for program in programs:
                     if 1 <= program.idx <= len(self._programs_descriptions):
                         program.name = self._programs_descriptions[program.idx - 1]
             _LOGGER.debug("Programs: %s", programs)
-            return {
-                "general_status": general_status,
-                "zones": zones,
-                "programs": programs,
-            }
 
         except Exception as err:
             _LOGGER.error("Error fetching TecnoOut data: %s", err)
             raise UpdateFailed(f"Error communicating with TecnoOut: {err}") from err
 
-    async def async_set_program(self, program_idx: int, status: int) -> None:
+        # Refresh descriptions after the critical fetch so a slow zone/program name
+        # call cannot delay sensors in the fast loop. The task is fire-and-forget:
+        # any transient error is logged inside _async_update_descriptions.
+        if time.time() - self._last_descriptions_update >= DESCRIPTIONS_UPDATE_INTERVAL:
+            self.hass.async_create_task(self._async_update_descriptions())
+
+        return {
+            "general_status": general_status,
+            "zones": zones,
+            "programs": programs,
+        }
+
+    async def async_set_program(
+        self, program_idx: int, status: SetProgramStatusEnum
+    ) -> None:
         """Set program status."""
         if self.client is None:
             raise UpdateFailed("Client not initialized")
 
         try:
-            from .tecnout.entities import SetProgramStatusEnum
-
             await self.hass.async_add_executor_job(
-                self.client.set_program, program_idx, SetProgramStatusEnum(status)
+                self.client.set_program, program_idx, status
             )
             await self.async_request_refresh()
         except Exception as err:
             _LOGGER.error("Error setting program status: %s", err)
             raise UpdateFailed(f"Error setting program status: {err}") from err
 
-    async def async_set_zone_isolation(
-        self, zone_number: int, isolate: bool
-    ) -> None:
+    async def async_set_zone_isolation(self, zone_number: int, isolate: bool) -> None:
         """Set zone isolation status."""
         if self.client is None:
             raise UpdateFailed("Client not initialized")
@@ -193,4 +202,3 @@ class TecnoOutCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.client:
             await self.hass.async_add_executor_job(self.client.close)
             self.client = None
-

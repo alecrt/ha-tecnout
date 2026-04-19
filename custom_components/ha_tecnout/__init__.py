@@ -1,24 +1,26 @@
 """The TecnoAlarm TecnoOut integration."""
+
 from __future__ import annotations
 
 import logging
-import voluptuous as vol
 
+import homeassistant.helpers.config_validation as cv
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
-import homeassistant.helpers.config_validation as cv
 
 from .const import (
+    ATTR_PIN,
+    ATTR_PROGRAM_ID,
+    CONF_CONTROL_PIN,
     DOMAIN,
     SERVICE_ARM_PROGRAM,
     SERVICE_DISARM_PROGRAM,
-    ATTR_PROGRAM_ID,
-    ATTR_PIN,
-    CONF_CONTROL_PIN,
 )
 from .coordinator import TecnoOutCoordinator
+from .tecnout.entities import SetProgramStatusEnum
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,19 +63,19 @@ async def async_setup_services(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: TecnoOutCoordinator
 ) -> None:
     """Set up services for the integration."""
-    
+
     def verify_pin(provided_pin: str | None) -> bool:
         """Verify if the provided PIN matches the configured one."""
         configured_pin = entry.data.get(CONF_CONTROL_PIN)
-        
+
         # If no PIN is configured, allow the action
         if not configured_pin:
             return True
-        
+
         # If PIN is configured but not provided, deny
         if not provided_pin:
             return False
-        
+
         # Verify PIN matches
         return provided_pin == configured_pin
 
@@ -81,23 +83,23 @@ async def async_setup_services(
         """Handle arm program service call."""
         program_id = call.data[ATTR_PROGRAM_ID]
         provided_pin = call.data.get(ATTR_PIN)
-        
+
         if not verify_pin(provided_pin):
             raise HomeAssistantError("Invalid or missing PIN")
-        
+
         _LOGGER.info("Arming program %s via service", program_id)
-        await coordinator.async_set_program(program_id, 1)  # AUTOARM
+        await coordinator.async_set_program(program_id, SetProgramStatusEnum.AUTOARM)
 
     async def handle_disarm_program(call: ServiceCall) -> None:
         """Handle disarm program service call."""
         program_id = call.data[ATTR_PROGRAM_ID]
         provided_pin = call.data.get(ATTR_PIN)
-        
+
         if not verify_pin(provided_pin):
             raise HomeAssistantError("Invalid or missing PIN")
-        
+
         _LOGGER.info("Disarming program %s via service", program_id)
-        await coordinator.async_set_program(program_id, 0)  # STANDBY
+        await coordinator.async_set_program(program_id, SetProgramStatusEnum.STANDBY)
 
     # Register services only if not already registered
     if not hass.services.has_service(DOMAIN, SERVICE_ARM_PROGRAM):
@@ -131,4 +133,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data[DOMAIN].pop(entry.entry_id)
 
     return unload_ok
-
