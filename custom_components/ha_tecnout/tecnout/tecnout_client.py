@@ -99,7 +99,7 @@ class TecnoOutClient:
             self._passphrase_bytes, AES.MODE_CFB, iv=iv, segment_size=128
         )
 
-    def _recv_exact(self, n: int) -> bytes:
+    def _recv_exact(self, n: int, allow_partial: bool = False) -> bytes:
         """
         Read exactly n bytes from the socket, looping until complete or the peer disconnects.
 
@@ -120,6 +120,8 @@ class TecnoOutClient:
                     f"Timed out waiting for response after {_RECV_TIMEOUT_SECONDS}s"
                 ) from err
             if not chunk:
+                if allow_partial and buf:
+                    return bytes(buf)
                 raise ConnectionError("Connection closed by remote host")
             buf.extend(chunk)
         return bytes(buf)
@@ -128,49 +130,100 @@ class TecnoOutClient:
         """
         Receive a response from the Tecnoalarm control panel.
 
-        Reads the response in two stages: first the 16-byte aligned header
-        (which contains the length field), then enough additional bytes to
-        cover the declared payload plus CRC, padded up to the next 16-byte
-        CFB-128 boundary.
+        The first read normally obtains 16 bytes, but some responses
+        (e.g. NAK with no payload) are only 8 bytes long.
 
-        :return: The decrypted response data.
-        :raises ConnectionError: If not connected or the peer disconnects.
-        :raises ValueError: If the response is invalid.
+        The length field determines the logical message size:
+            STX + user(3) + status + length + payload + CRC(2)
+            = 8 + length
+
+        Tecnoalarm does not pad the TCP message to a 16-byte boundary.
         """
+
         if not self._sock:
             raise ConnectionError("You must connect first before receiving responses.")
+
         if not self._aes_cipher_response:
             raise ConnectionError("AES encryption not initialized.")
 
-        # Stage 1: first AES block (16 bytes) — covers header and part of payload.
-        encrypted = self._recv_exact(16)
-        decrypted = bytearray(self._aes_cipher_response.decrypt(encrypted))
-
-        length_field = decrypted[5]
-        # Logical message: STX+user(3)+ACK+len+payload+CRC = 8 + length. On the
-        # wire it's padded up to a 16-byte CFB-128 boundary.
-        total_logical = 8 + length_field
-        total_on_wire = ((total_logical + 15) // 16) * 16
-
-        if total_on_wire > 16:
-            extra_encrypted = self._recv_exact(total_on_wire - 16)
-            decrypted.extend(self._aes_cipher_response.decrypt(extra_encrypted))
-
-        result = bytes(decrypted[:total_logical])
-        self._verify_crc16(result)
-        _LOGGER.debug(
-            "Received response: %s", " ".join(f"{byte:02X}" for byte in result)
+        # ------------------------------------------------------------
+        # First read.
+        #
+        # Normal responses provide at least 16 bytes.
+        # Short responses (e.g. NAK) may contain only 8 bytes.
+        # ------------------------------------------------------------
+        encrypted = self._recv_exact(
+            16,
+            allow_partial=True,
         )
 
+        if len(encrypted) < 8:
+            raise ValueError(f"Response too short: received {len(encrypted)} bytes.")
+
+        decrypted = bytearray(
+            self._aes_cipher_response.decrypt(encrypted)
+        )
+
+        # ------------------------------------------------------------
+        # The length byte is at offset 5.
+        # ------------------------------------------------------------
+        length_field = decrypted[5]
+
+        # Logical message:
+        #
+        # STX       1 byte
+        # USER      3 bytes
+        # STATUS    1 byte
+        # LENGTH    1 byte
+        # PAYLOAD   length bytes
+        # CRC       2 bytes
+        #
+        # Total = 8 + length
+        total_logical = 8 + length_field
+
+        # ------------------------------------------------------------
+        # If the first read already contains the whole message,
+        # this is typically a short 8-byte response.
+        #
+        # Otherwise read exactly the remaining logical bytes.
+        #
+        # IMPORTANT:
+        # Do NOT round up to a 16-byte boundary.
+        # The Tecnoalarm TCP message is not padded to 16 bytes.
+        # ------------------------------------------------------------
+        remaining = total_logical - len(decrypted)
+
+        if remaining > 0:
+            extra_encrypted = self._recv_exact(remaining)
+            extra_decrypted = self._aes_cipher_response.decrypt(
+                extra_encrypted
+            )
+            decrypted.extend(extra_decrypted)
+
+        # ------------------------------------------------------------
+        # Keep only the logical message.
+        # ------------------------------------------------------------
+        result = bytes(decrypted[:total_logical])
+
+        self._verify_crc16(result)
+
+        # ------------------------------------------------------------
+        # Process status.
+        # ------------------------------------------------------------
         status_byte = result[4]
+
         if status_byte == _STATUS_ACK:
             return result[6:-2]
+
         if status_byte == _STATUS_NAK:
             raise ValueError("Request was not valid. Received status byte: NAK")
+
         if status_byte == _STATUS_BUSY:
             raise ValueError(
-                "Request valid but control panel busy. Received status byte: USY"
+                "Request valid but control panel busy. "
+                "Received status byte: USY"
             )
+
         raise ValueError(f"Unknown response status byte: {status_byte:#02x}")
 
     def _calculate_crc16(self, msg: bytes) -> bytes:
@@ -431,7 +484,7 @@ class TecnoOutClient:
             command_code=0x21,
             total=zones_count,
             start=zone_from,
-            chunk_size=8,
+            chunk_size=1,
             parse_chunk=lambda resp, _start: _GenericDescriptionResponse(resp).result,
         )
 
@@ -484,7 +537,7 @@ class TecnoOutClient:
             command_code=0x22,
             total=prg_count,
             start=prg_from,
-            chunk_size=8,
+            chunk_size=1,
             parse_chunk=lambda resp, _start: _GenericDescriptionResponse(resp).result,
         )
 

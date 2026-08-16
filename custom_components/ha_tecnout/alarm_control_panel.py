@@ -167,7 +167,8 @@ class TecnoOutAlarmControlPanel(
 
         try:
             await self.coordinator.async_set_program(
-                self._program_idx, SetProgramStatusEnum.AUTOARM
+                #self._program_idx, SetProgramStatusEnum.AUTOARM
+                self._program_idx, SetProgramStatusEnum.ARMED
             )
         except Exception as err:
             _LOGGER.error("Error arming program %s: %s", self._program_idx, err)
